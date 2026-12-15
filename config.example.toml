@@ -1,0 +1,19 @@
+[[connections]]
+name = "qq"
+version = "11"
+mode = "forward"
+url = "ws://127.0.0.1:6700/"
+access_token = ""
+# admin_users = ["10001"]
+# group_admins_are_admins = false
+# reconnect_interval_ms = 3000
+
+# [[connections]]
+# name = "onebot12"
+# version = "12"
+# mode = "reverse"
+# listen = "127.0.0.1:6701"
+# path = "/onebot"
+# access_token = ""
+# platform = "qq"
+# self_id = "10002"
