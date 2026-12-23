@@ -32,6 +32,7 @@ url = "2"
 
 [profile.release]
 panic = "unwind"
+opt-level = "z"
 strip = "symbols"
 lto = "thin"
 codegen-units = 1

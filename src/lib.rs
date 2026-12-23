@@ -8,11 +8,8 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 
-use anyhow::{Context, Result};
-use snb_core::adapter::{Adapter, AdapterRequest, AdapterResponse, run_async};
-use snb_core::context::{self, BotContext};
-use snb_core::event::{Event, EventType};
-use snb_core::plugin::{PluginType, SnbPlugin, Version};
+use snb_core::context;
+use snb_core::prelude::*;
 use snb_macros::plugin;
 use tokio::sync::{mpsc, watch};
 

@@ -1040,9 +1040,10 @@ dependencies = [
  "anyhow",
  "inventory",
  "log",
+ "serde",
+ "serde_json",
  "snb_status",
  "tokio",
- "toml",
 ]
 
 [[package]]
@@ -1057,6 +1058,9 @@ dependencies = [
 [[package]]
 name = "snb_status"
 version = "0.1.4"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "socket2"
