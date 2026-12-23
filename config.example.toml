@@ -6,6 +6,9 @@ url = "ws://127.0.0.1:6700/"
 access_token = ""
 # admin_users = ["10001"]
 # group_admins_are_admins = false
+# emit_meta_events = true
+# command_prefixes = ["/"]
+# require_mention_in_group = false
 # reconnect_interval_ms = 3000
 
 # [[connections]]
@@ -17,3 +20,13 @@ access_token = ""
 # access_token = ""
 # platform = "qq"
 # self_id = "10002"
+
+# [[connections]]
+# name = "http11"
+# version = "11"
+# mode = "http"
+# api_url = "http://127.0.0.1:5700"
+# webhook_listen = "127.0.0.1:5701"
+# webhook_path = "/webhook"
+# access_token = ""
+# secret = ""

@@ -14,7 +14,7 @@ pub(crate) enum Protocol {
     V12,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub(crate) enum Transport {
     Forward {
@@ -27,6 +27,15 @@ pub(crate) enum Transport {
         #[serde(default = "default_path")]
         path: String,
     },
+    Http {
+        api_url: String,
+        #[serde(default)]
+        webhook_listen: Option<SocketAddr>,
+        #[serde(default = "default_path")]
+        webhook_path: String,
+        #[serde(default)]
+        secret: String,
+    },
 }
 
 fn default_reconnect_interval() -> u64 {
@@ -37,7 +46,15 @@ fn default_path() -> String {
     "/".into()
 }
 
-#[derive(Deserialize)]
+fn default_emit_meta_events() -> bool {
+    true
+}
+
+fn default_command_prefixes() -> Vec<String> {
+    vec!["/".into()]
+}
+
+#[derive(Clone, Deserialize)]
 pub(crate) struct Connection {
     pub(crate) name: String,
     pub(crate) version: Protocol,
@@ -49,6 +66,12 @@ pub(crate) struct Connection {
     pub(crate) admin_users: HashSet<String>,
     #[serde(default)]
     pub(crate) group_admins_are_admins: bool,
+    #[serde(default = "default_emit_meta_events")]
+    pub(crate) emit_meta_events: bool,
+    #[serde(default = "default_command_prefixes")]
+    pub(crate) command_prefixes: Vec<String>,
+    #[serde(default)]
+    pub(crate) require_mention_in_group: bool,
     pub(crate) platform: Option<String>,
     pub(crate) self_id: Option<String>,
 }
@@ -84,11 +107,23 @@ impl Config {
             connection
                 .validate()
                 .with_context(|| format!("connection {}", connection.name))?;
-            if let Transport::Reverse { listen, .. } = &connection.transport {
-                ensure!(
-                    listeners.insert(listen),
-                    "duplicate reverse listen address: {listen}"
-                );
+            match &connection.transport {
+                Transport::Reverse { listen, .. } => {
+                    ensure!(
+                        listeners.insert(*listen),
+                        "duplicate reverse listen address: {listen}"
+                    );
+                }
+                Transport::Http {
+                    webhook_listen: Some(listen),
+                    ..
+                } => {
+                    ensure!(
+                        listeners.insert(*listen),
+                        "duplicate webhook listen address: {listen}"
+                    );
+                }
+                _ => {}
             }
         }
         Ok(config)
@@ -136,19 +171,49 @@ impl Connection {
                 );
             }
             Transport::Reverse { listen, path } => {
-                let uri = path
-                    .parse::<Uri>()
-                    .context("invalid reverse WebSocket path")?;
-                ensure!(
-                    path.starts_with('/') && uri.path() == path && uri.query().is_none(),
-                    "reverse WebSocket path must start with / and have no query"
-                );
+                validate_path(path, "reverse WebSocket path")?;
                 ensure!(
                     listen.ip().is_loopback() || !self.access_token.is_empty(),
                     "a non-loopback reverse listener requires access_token"
                 );
             }
+            Transport::Http {
+                api_url,
+                webhook_listen,
+                webhook_path,
+                secret,
+            } => {
+                let parsed = Url::parse(api_url).context("invalid HTTP api_url")?;
+                ensure!(
+                    matches!(parsed.scheme(), "http" | "https")
+                        && parsed.host().is_some()
+                        && parsed.fragment().is_none()
+                        && parsed.username().is_empty()
+                        && parsed.password().is_none(),
+                    "expected an http:// or https:// api_url without userinfo or a fragment"
+                );
+                if let Some(listen) = webhook_listen {
+                    validate_path(webhook_path, "webhook_path")?;
+                    ensure!(
+                        listen.ip().is_loopback()
+                            || !self.access_token.is_empty()
+                            || !secret.is_empty(),
+                        "a non-loopback webhook listener requires access_token or secret"
+                    );
+                }
+            }
         }
         Ok(())
     }
+}
+
+fn validate_path(path: &str, label: &str) -> Result<()> {
+    let uri = path
+        .parse::<Uri>()
+        .with_context(|| format!("invalid {label}"))?;
+    ensure!(
+        path.starts_with('/') && uri.path() == path && uri.query().is_none(),
+        "{label} must start with / and have no query"
+    );
+    Ok(())
 }

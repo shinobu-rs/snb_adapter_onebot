@@ -14,12 +14,17 @@ crate-type = ["cdylib"]
 
 [dependencies]
 anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 futures-util = { version = "0.3", features = ["sink"] }
+hex = "0.4"
+hmac = "0.12"
 log = "0"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-snb_core = { git = "https://github.com/shinobu-rs/shinobu", rev = "4123e5c7c82d7708c3f74733f791e6cca6f4f083" }
-snb_macros = { git = "https://github.com/shinobu-rs/shinobu", rev = "4123e5c7c82d7708c3f74733f791e6cca6f4f083" }
+sha1 = "0.10"
+snb_core = { path = "../../crates/snb_core" }
+snb_macros = { path = "../../crates/snb_macros" }
 tokio = { version = "1", features = ["macros", "net", "sync", "time"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 toml = "1"

@@ -6,17 +6,17 @@ mod transport;
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 
 use anyhow::{Context, Result};
-use snb_core::adapter::{Adapter, run_async};
+use snb_core::adapter::{Adapter, AdapterRequest, AdapterResponse, run_async};
 use snb_core::context::{self, BotContext};
 use snb_core::event::{Event, EventType};
 use snb_core::plugin::{PluginType, SnbPlugin, Version};
 use snb_macros::plugin;
 use tokio::sync::{mpsc, watch};
 
-use config::Config;
+use config::{Config, Connection};
 use transport::Outgoing;
 
 const NAME: &str = "onebot";
@@ -37,7 +37,7 @@ impl SnbPlugin for OneBotPlugin {
     fn version(&self) -> Version {
         Version {
             major: 0,
-            minor: 1,
+            minor: 2,
             patch: 0,
         }
     }
@@ -68,7 +68,7 @@ impl SnbPlugin for OneBotPlugin {
                 NAME,
                 Arc::new(OneBotAdapter {
                     config,
-                    routes: Mutex::new(HashMap::new()),
+                    routes: Arc::new(Mutex::new(HashMap::new())),
                     stop: watch::channel(false).0,
                 }),
             ),
@@ -81,12 +81,45 @@ impl SnbPlugin for OneBotPlugin {
     }
 }
 
-type Routes = Mutex<HashMap<String, mpsc::Sender<Outgoing>>>;
+pub(crate) struct RouteEntry {
+    pub(crate) id: u64,
+    pub(crate) tx: mpsc::Sender<Outgoing>,
+}
+
+pub(crate) type Routes = Arc<Mutex<HashMap<String, RouteEntry>>>;
 
 struct OneBotAdapter {
     config: Config,
     routes: Routes,
     stop: watch::Sender<bool>,
+}
+
+impl OneBotAdapter {
+    fn select_connection(&self, explicit_name: Option<&str>) -> Result<&Connection> {
+        match explicit_name {
+            Some(name) => self
+                .config
+                .connections
+                .iter()
+                .find(|connection| connection.name == name)
+                .with_context(|| format!("unknown OneBot connection: {name}")),
+            None => match self.config.connections.as_slice() {
+                [connection] => Ok(connection),
+                _ => anyhow::bail!(
+                    "set connection name (Chat::extra[onebot_connection] or AdapterRequest::connection) to select a OneBot connection"
+                ),
+            },
+        }
+    }
+
+    fn route_sender(&self, connection_name: &str) -> Result<mpsc::Sender<Outgoing>> {
+        self.routes
+            .lock()
+            .unwrap()
+            .get(connection_name)
+            .map(|entry| entry.tx.clone())
+            .with_context(|| format!("OneBot connection {connection_name} is offline"))
+    }
 }
 
 impl Adapter for OneBotAdapter {
@@ -97,7 +130,7 @@ impl Adapter for OneBotAdapter {
                 .config
                 .connections
                 .iter()
-                .map(|connection| transport::run(connection, bot.as_ref(), &self.routes));
+                .map(|connection| transport::run(connection, bot.clone(), &self.routes));
             tokio::select! {
                 biased;
                 _ = stop.wait_for(|stopped| *stopped) => {}
@@ -111,40 +144,44 @@ impl Adapter for OneBotAdapter {
     }
 
     fn send(&self, event: &Event) -> Result<()> {
-        let message = event
+        let explicit_name = event
             .message
             .as_ref()
-            .context("outgoing OneBot event requires a message")?;
-        let connection = match message.chat.extra.get(protocol::CONNECTION) {
-            Some(name) => self
-                .config
-                .connections
-                .iter()
-                .find(|connection| connection.name == *name)
-                .with_context(|| format!("unknown OneBot connection: {name}"))?,
-            None => match self.config.connections.as_slice() {
-                [connection] => connection,
-                _ => anyhow::bail!(
-                    "set Chat::extra[onebot_connection] to select a OneBot connection"
-                ),
-            },
-        };
-        let request = protocol::action(connection, &event.event_type, message)?;
-        let sent = (event.event_type == EventType::Message).then(|| transport::Sent {
-            chat: message.chat.clone(),
-            request_id: message.id.clone(),
-            reply_plugin: event.reply_plugin.clone(),
-            delete_after: message.delete_after,
-        });
-        let sender = self
-            .routes
-            .lock()
-            .unwrap()
-            .get(&connection.name)
-            .cloned()
-            .with_context(|| format!("OneBot connection {} is offline", connection.name))?;
+            .and_then(|m| m.chat.extra.get(protocol::CONNECTION).cloned())
+            .or_else(|| event.extra.get(protocol::CONNECTION).cloned())
+            .or_else(|| {
+                if let EventType::Other(kind) = &event.event_type
+                    && kind == protocol::ACTION_EVENT_KIND
+                {
+                    serde_json::from_str::<serde_json::Value>(&event.data)
+                        .ok()
+                        .and_then(|v| v["connection"].as_str().map(str::to_owned))
+                } else {
+                    None
+                }
+            });
+        let connection = self.select_connection(explicit_name.as_deref())?;
+        let plan = protocol::plan_outgoing(connection, event)?;
+        let is_action =
+            matches!(&event.event_type, EventType::Other(k) if k == protocol::ACTION_EVENT_KIND);
+        let sent = (event.event_type == EventType::Message)
+            .then(|| {
+                event.message.as_ref().map(|message| transport::Sent {
+                    chat: message.chat.clone(),
+                    request_id: message.id.clone(),
+                    reply_plugin: event.reply_plugin.clone(),
+                    delete_after: message.delete_after,
+                })
+            })
+            .flatten();
+        let raw_reply_plugin = is_action.then(|| event.reply_plugin.clone()).flatten();
+        let sender = self.route_sender(&connection.name)?;
         sender
-            .try_send(Outgoing { request, sent })
+            .try_send(Outgoing::Event {
+                plan,
+                sent,
+                raw_reply_plugin,
+            })
             .map_err(|error| {
                 let state = match error {
                     mpsc::error::TrySendError::Full(_) => "send queue is full",
@@ -152,6 +189,31 @@ impl Adapter for OneBotAdapter {
                 };
                 anyhow::anyhow!("OneBot {}: {state}", connection.name)
             })
+    }
+
+    fn call(&self, request: &AdapterRequest) -> Result<AdapterResponse> {
+        let connection = self.select_connection(request.connection.as_deref())?;
+        let payload = protocol::build_rpc_request(connection, request)?;
+        let call_timeout = request.timeout.unwrap_or(transport::DEFAULT_TIMEOUT);
+        let sender = self.route_sender(&connection.name)?;
+        let (reply_tx, reply_rx) = std_mpsc::sync_channel(1);
+        sender
+            .try_send(Outgoing::Rpc {
+                request: payload,
+                reply: reply_tx,
+                timeout: call_timeout,
+            })
+            .map_err(|error| {
+                let state = match error {
+                    mpsc::error::TrySendError::Full(_) => "send queue is full",
+                    mpsc::error::TrySendError::Closed(_) => "connection is closed",
+                };
+                anyhow::anyhow!("OneBot {}: {state}", connection.name)
+            })?;
+        let packet = reply_rx
+            .recv_timeout(call_timeout + std::time::Duration::from_millis(500))
+            .map_err(|err| anyhow::anyhow!("OneBot {}: RPC failed ({err})", connection.name))??;
+        Ok(protocol::parse_rpc_response(&packet))
     }
 }
 
