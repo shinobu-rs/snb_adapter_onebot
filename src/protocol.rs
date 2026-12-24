@@ -77,6 +77,17 @@ pub(crate) fn receive(connection: &Connection, packet: Value) -> Option<Event> {
     chat.extra.insert(VERSION.into(), protocol.to_owned());
     if detail == "channel" {
         chat.extra.insert(GUILD_ID.into(), id(&packet["guild_id"])?);
+        if let Some(title) = packet["channel_name"]
+            .as_str()
+            .or_else(|| packet["qq.channel_name"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            chat.title = Some(title.to_owned());
+        }
+    } else if detail == "group"
+        && let Some(title) = packet["group_name"].as_str().filter(|s| !s.is_empty())
+    {
+        chat.title = Some(title.to_owned());
     }
     if let Some(ref p) = platform {
         chat.extra.insert(PLATFORM.into(), p.clone());
@@ -101,7 +112,7 @@ pub(crate) fn receive(connection: &Connection, packet: Value) -> Option<Event> {
         .as_ref()
         .is_some_and(|sender| connection.admin_users.contains(&sender.id))
         || (connection.group_admins_are_admins
-            && detail == "group"
+            && (detail == "group" || detail == "channel")
             && matches!(packet["sender"]["role"].as_str(), Some("owner" | "admin")));
 
     let mut message = Message {
@@ -226,7 +237,15 @@ fn receive_non_message(
     if let Some(ref sid) = self_id {
         event.extra.insert(SELF_ID.into(), sid.clone());
     }
-    for key in ["flag", "request_type", "notice_type", "operator_id", "comment"] {
+    for key in [
+        "flag",
+        "request_type",
+        "notice_type",
+        "operator_id",
+        "comment",
+        "guild_id",
+        "channel_id",
+    ] {
         if let Some(val) = id(&packet[key]) {
             event.extra.insert(key.into(), val);
         }
